@@ -23,14 +23,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.4'
-
-      - name: Build Debug APK
+      - name: Install Gradle 8.4 and Build APK
         working-directory: project_src
-        run: gradle assembleDebug
+        run: |
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.4-bin.zip -o gradle.zip
+          unzip -q gradle.zip -d /opt/gradle
+          export PATH="/opt/gradle/gradle-8.4/bin:$PATH"
+          gradle assembleDebug --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
