@@ -5,6 +5,9 @@ on:
   push:
     branches: [ main, master ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,16 +26,82 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Install Gradle 8.4 and Build APK
+      - name: Generate or restore persistent Keystore
+        run: |
+          mkdir -p keystore_store
+          KEYSTORE_FILE="keystore_store/almaher-release.jks"
+          KEY_ALIAS="almaher_key"
+          KEY_PASS="AlmaherKey@2026"
+
+          if [ ! -f "$KEYSTORE_FILE" ]; then
+            echo "Generating new persistent keystore..."
+            keytool -genkeypair \
+              -v \
+              -keystore "$KEYSTORE_FILE" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEY_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=Almaher Creative Library, OU=Mobile, O=Almaher, L=Sanaa, S=Sanaa, C=YE"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add "$KEYSTORE_FILE"
+            if ! git diff --cached --quiet; then
+              git commit -m "Add generated release keystore for persistent updates"
+              git push origin HEAD:"${GITHUB_REF#refs/heads/}" || true
+            fi
+          else
+            echo "Using existing persistent keystore."
+          fi
+
+      - name: Install Gradle 8.4 and Build Signed APK
         working-directory: project_src
         run: |
           curl -fsSL https://services.gradle.org/distributions/gradle-8.4-bin.zip -o gradle.zip
           unzip -q gradle.zip -d /opt/gradle
           export PATH="/opt/gradle/gradle-8.4/bin:$PATH"
-          gradle assembleDebug --no-daemon
 
-      - name: Upload APK Artifact
+          gradle assembleRelease --no-daemon
+
+          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          fi
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          ALIGNED_APK="app/build/outputs/apk/release/app-aligned.apk"
+          SIGNED_APK="app/build/outputs/apk/release/app-release-signed.apk"
+
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          else
+            cp "$UNSIGNED_APK" "$ALIGNED_APK"
+          fi
+
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "../keystore_store/almaher-release.jks" \
+              --ks-key-alias "almaher_key" \
+              --ks-pass "pass:AlmaherKey@2026" \
+              --key-pass "pass:AlmaherKey@2026" \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+          else
+            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore "../keystore_store/almaher-release.jks" \
+              -storepass "AlmaherKey@2026" \
+              -keypass "AlmaherKey@2026" \
+              "$ALIGNED_APK" "almaher_key"
+            cp "$ALIGNED_APK" "$SIGNED_APK"
+          fi
+
+      - name: Upload Signed APK and Keystore Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CreativeAILibrary-APK
-          path: project_src/app/build/outputs/apk/debug/*.apk
+          name: CreativeAILibrary-Signed-APK
+          path: |
+            project_src/app/build/outputs/apk/release/app-release-signed.apk
+            keystore_store/almaher-release.jks
